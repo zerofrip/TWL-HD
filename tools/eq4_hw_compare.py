@@ -31,6 +31,12 @@ This tool never claims hardware equality.  Every report carries the line
 Report: stable `key=value` lines.  Exit codes: 0 PASS or NOT-COMPARABLE (a
 blank/unusable capture has nothing to compare), 1 FAIL, 2 usage/input/PIL
 error.  Standard library plus PIL (only for the capture PNG).
+
+Masking: --mask X0,Y0,X1,Y1 (repeatable) excludes DS pixels inside the given
+rectangles (DS coords 0..255 / 0..191, both ends inclusive, X0<=X1, Y0<=Y1)
+from the DS-space per-pixel metrics only (ds.mean_abs_*, ds.frac_within*,
+ds.frac_within_shift1).  bbox checks, non-background counts, class stats and
+capture.* metrics are unchanged.  Reports mask_rects and mask_pixels when used.
 """
 
 import argparse
@@ -164,6 +170,73 @@ def load_capture(path):
     raw = region.tobytes()
     return [(raw[i], raw[i + 1], raw[i + 2])
             for i in range(0, len(raw), 3)]
+
+
+def parse_mask(value):
+    """Parse one --mask X0,Y0,X1,Y1 spec into a tuple of ints."""
+    parts = value.split(",")
+    if len(parts) != 4:
+        raise InputError("invalid --mask %r: expected exactly 4 fields "
+                         "X0,Y0,X1,Y1 (got %d)" % (value, len(parts)))
+    try:
+        x0, y0, x1, y1 = (int(part.strip()) for part in parts)
+    except ValueError:
+        raise InputError("invalid --mask %r: coordinates must be integers"
+                         % value)
+    if not (0 <= x0 <= DS_W - 1 and 0 <= x1 <= DS_W - 1):
+        raise InputError("invalid --mask %r: X out of range (0..%d)"
+                         % (value, DS_W - 1))
+    if not (0 <= y0 <= DS_H - 1 and 0 <= y1 <= DS_H - 1):
+        raise InputError("invalid --mask %r: Y out of range (0..%d)"
+                         % (value, DS_H - 1))
+    if x0 > x1 or y0 > y1:
+        raise InputError("invalid --mask %r: require X0<=X1 and Y0<=Y1"
+                         % value)
+    return (x0, y0, x1, y1)
+
+
+def _mask_to_bool(mask, width, height):
+    """Normalise a mask spec into a per-pixel boolean list (or None)."""
+    total = width * height
+    out = [False] * total
+    has = False
+    rects = []
+    bool_mask = None
+    if isinstance(mask, (list, tuple)):
+        if len(mask) == total and not (len(mask) == 4
+                                       and all(isinstance(v, int)
+                                               and not isinstance(v, bool)
+                                               for v in mask)):
+            # Per-pixel boolean mask (or a list of such); treat as bool array.
+            if all(isinstance(v, (bool, int)) for v in mask):
+                bool_mask = [bool(v) for v in mask]
+        elif len(mask) == 4 and all(isinstance(v, int)
+                                    and not isinstance(v, bool) for v in mask):
+            rects.append(tuple(mask))
+        elif len(mask) > 0 and isinstance(mask[0], (list, tuple)) \
+                and len(mask[0]) == 4:
+            for rect in mask:
+                rects.append(tuple(rect))
+    elif hasattr(mask, "__contains__") and not isinstance(mask, str):
+        # Set of flat indices.
+        for index in range(total):
+            if index in mask:
+                out[index] = True
+                has = True
+        return out if has else None
+    for rect in rects:
+        x0, y0, x1, y1 = rect
+        for y in range(y0, y1 + 1):
+            base = y * width
+            for x in range(x0, x1 + 1):
+                out[base + x] = True
+        has = True
+    if bool_mask is not None:
+        for index in range(total):
+            if bool_mask[index]:
+                out[index] = True
+                has = True
+    return out if has else None
 
 
 def _sample_centre(dx, dy, mapping):
@@ -347,8 +420,9 @@ def nonbg_bbox(pixels, width, height):
     return (left, top, right, bottom), count
 
 
-def compare_pixels(a, b, width, height):
+def compare_pixels(a, b, width, height, mask=None):
     """Per-channel and per-pixel error between two same-size RGB lists."""
+    mask_bool = _mask_to_bool(mask, width, height)
     grid_a = _class_grid(a)
     grid_b = _class_grid(b)
     edge_a = _edge_mask(grid_a, width, height)
@@ -361,6 +435,8 @@ def compare_pixels(a, b, width, height):
     flat = 0
     edge = 0
     for index, (pa, pb) in enumerate(zip(a, b)):
+        if mask_bool is not None and mask_bool[index]:
+            continue
         diffs = [abs(pa[channel] - pb[channel]) for channel in range(3)]
         for channel in range(3):
             sums[channel] += diffs[channel]
@@ -379,18 +455,22 @@ def compare_pixels(a, b, width, height):
             if error <= allowed:
                 within += 1
                 within_flat += 1
-    total = width * height
+    if mask_bool is None:
+        total = width * height
+    else:
+        total = sum(1 for v in mask_bool if not v)
+    divisor = total if total else 1
     return {
-        "mean_abs_r": sums[0] / total,
-        "mean_abs_g": sums[1] / total,
-        "mean_abs_b": sums[2] / total,
+        "mean_abs_r": sums[0] / divisor,
+        "mean_abs_g": sums[1] / divisor,
+        "mean_abs_b": sums[2] / divisor,
         "max_error": max_error,
         "within": within,
         "within_flat": within_flat,
         "within_edge": within_edge,
         "flat": flat,
         "edge": edge,
-        "frac_within": within / total,
+        "frac_within": (within / total) if total else 1.0,
         "frac_within_flat": within_flat / flat if flat else 1.0,
         "frac_within_edge": within_edge / edge if edge else 1.0,
     }
@@ -403,17 +483,21 @@ def compare_pixels(a, b, width, height):
 MIN_WITHIN_SHIFT1 = 0.85
 
 
-def shift_tolerant_within(a, b, width, height):
+def shift_tolerant_within(a, b, width, height, mask=None):
     """Fraction of pixels of a whose best 3x3-neighbourhood match in b is within
     the same per-pixel tolerance as compare_pixels (flat 8, edge/blended 16)."""
+    mask_bool = _mask_to_bool(mask, width, height)
     grid_a = _class_grid(a)
     grid_b = _class_grid(b)
     edge_a = _edge_mask(grid_a, width, height)
     edge_b = _edge_mask(grid_b, width, height)
     within = 0
+    counted = 0
     for y in range(height):
         for x in range(width):
             index = y * width + x
+            if mask_bool is not None and mask_bool[index]:
+                continue
             pa = a[index]
             best = 256
             for ny in range(max(0, y - 1), min(height, y + 2)):
@@ -427,7 +511,8 @@ def shift_tolerant_within(a, b, width, height):
                 else TOL_FLAT
             if best <= allowed:
                 within += 1
-    return within / (width * height)
+            counted += 1
+    return within / counted if counted else 1.0
 
 
 def class_stats(pixels):
@@ -458,8 +543,57 @@ def _fmt(value):
 # Comparison
 # --------------------------------------------------------------------------
 
-def compare(capture, reference, mapping, scene=False):
+def compare(capture, reference, mapping, scene=False, masks=None, mask=None,
+           mask_rects=None):
     """Return the report dict (all values already printable)."""
+    # Normalise mask inputs into a flat per-pixel boolean mask.
+    rects = []
+    bool_mask = None
+    for source in (masks, mask, mask_rects):
+        if source is None:
+            continue
+        if isinstance(source, (list, tuple)):
+            if len(source) == DS_W * DS_H and not (
+                    len(source) == 4
+                    and all(isinstance(v, int) and not isinstance(v, bool)
+                            for v in source)):
+                if all(isinstance(v, (bool, int)) for v in source):
+                    bool_mask = [bool(v) for v in source]
+                continue
+            if len(source) == 4 and all(isinstance(v, int)
+                                        and not isinstance(v, bool)
+                                        for v in source):
+                rects.append(tuple(source))
+                continue
+            if len(source) > 0 and isinstance(source[0], (list, tuple))                     and len(source[0]) == 4:
+                for rect in source:
+                    rects.append(tuple(rect))
+                continue
+        # Set of flat indices.
+        if hasattr(source, "__contains__") and not isinstance(source, str):
+            for index in range(DS_W * DS_H):
+                if index in source:
+                    if bool_mask is None:
+                        bool_mask = [False] * (DS_W * DS_H)
+                    bool_mask[index] = True
+    mask_bool = [False] * (DS_W * DS_H)
+    has_mask = False
+    for (x0, y0, x1, y1) in rects:
+        for y in range(y0, y1 + 1):
+            base = y * DS_W
+            for x in range(x0, x1 + 1):
+                mask_bool[base + x] = True
+        has_mask = True
+    if bool_mask is not None:
+        for index in range(DS_W * DS_H):
+            if bool_mask[index]:
+                mask_bool[index] = True
+        has_mask = True
+    if not has_mask:
+        mask_bool = None
+    mask_rect_count = len(rects)
+    mask_pixels = sum(1 for v in mask_bool if v) if mask_bool is not None else 0
+
     ds_capture = capture_to_ds(capture, mapping)
     upsampled, region_w, region_h = reference_to_capture(reference, mapping)
     # The upsample is compared in capture space, i.e. against the mapped region
@@ -469,8 +603,8 @@ def compare(capture, reference, mapping, scene=False):
         row = (y + mapping["offset_y"]) * CAPTURE_W + mapping["offset_x"]
         region.extend(capture[row:row + region_w])
 
-    ds_metrics = compare_pixels(reference, ds_capture, DS_W, DS_H)
-    shift1 = shift_tolerant_within(reference, ds_capture, DS_W, DS_H) \
+    ds_metrics = compare_pixels(reference, ds_capture, DS_W, DS_H, mask_bool)
+    shift1 = shift_tolerant_within(reference, ds_capture, DS_W, DS_H, mask_bool) \
         if scene else None
     capture_metrics = compare_pixels(upsampled, region, region_w, region_h)
 
@@ -497,6 +631,9 @@ def compare(capture, reference, mapping, scene=False):
         report.append(("%s.flat_pixels" % prefix, str(metrics["flat"])))
         report.append(("%s.edge_pixels" % prefix, str(metrics["edge"])))
 
+    if has_mask:
+        report.append(("mask_rects", str(mask_rect_count)))
+        report.append(("mask_pixels", str(mask_pixels)))
     report.append(("ref_nonbg_pixels", str(ref_nonbg)))
     report.extend(_bbox_lines("ref", ref_bbox))
     report.append(("capture_nonbg_pixels", str(cap_nonbg)))
@@ -515,7 +652,10 @@ def compare(capture, reference, mapping, scene=False):
         report.append(("ds.frac_within_shift1", _fmt(shift1)))
     reasons = []
     verdict = "PASS"
-    if cap_nonbg == 0 or cap_bbox is None:
+    if mask_bool is not None and mask_pixels == DS_W * DS_H:
+        verdict = "NOT-COMPARABLE"
+        reasons.append("all DS pixels are masked")
+    elif cap_nonbg == 0 or cap_bbox is None:
         verdict = "NOT-COMPARABLE"
         reasons.append("capture has no non-background region (empty or blank)")
     elif ref_nonbg == 0 or ref_bbox is None:
@@ -609,11 +749,17 @@ def build_parser():
                              "(white/red/green/blue/yellow) are test-pattern "
                              "colours and are not used; adds the "
                              "shift-tolerant match fraction")
+    parser.add_argument("--mask", action="append", default=None,
+                        metavar="X0,Y0,X1,Y1",
+                        help="repeatable DS-pixel mask rectangle (X0,Y0,X1,Y1, "
+                             "0..255 / 0..191, both ends inclusive); pixels "
+                             "inside are excluded from DS per-pixel metrics")
     return parser
 
 
 def main(argv=None):
     args = build_parser().parse_args(argv)
+    masks = None
     try:
         mapping = load_mapping(args.mapping)
         capture = load_capture(args.capture)
@@ -625,10 +771,12 @@ def main(argv=None):
         print(azahar_presentation.format_line(applied, reason))
         reference = load_reference_pixels(pixels, width, height, mapping,
                                           args.reference)
+        masks = [parse_mask(value) for value in args.mask] \
+            if args.mask else None
     except InputError as exc:
         print("eq4_hw_compare: error: %s" % exc, file=sys.stderr)
         return 2
-    report = compare(capture, reference, mapping, scene=args.scene)
+    report = compare(capture, reference, mapping, scene=args.scene, masks=masks)
     for key, value in report:
         print("%s=%s" % (key, value))
     verdict = dict(report)["verdict"]
