@@ -100,4 +100,4 @@ functions in `arm11/source/rtcom_transport.c` return
 `TWLHD_ERR_NOT_IMPLEMENTED`, and `fifo_hook_transport_send()` is a weak no-op.
 Capture is also limited to the thin wrappers in `arm9/include/fifo_hook.h`;
 3D calls issued directly against libnds (for example `glRotateXi`) are not
-recorded. See `docs/ARCHITECTURE.md` for the full roadmap.
+recorded. See `docs/ARCHITECTURE.md` for the full roadmap and `docs/STATUS_CONSOLE_CAPTURE.md` for the console-capture status.
