@@ -481,6 +481,18 @@ def compare_pixels(a, b, width, height, mask=None):
 # 8 neighbours in the other image is within tolerance. HYPOTHESIS: the minimum
 # fraction below is a working threshold, not measured against hardware.
 MIN_WITHIN_SHIFT1 = 0.85
+# Scene mode: the flat-pixel gate needs a meaningful number of flat pixels. "Flat" comes from the colour-class grid of the
+# synthetic test patterns; a natural scene is almost entirely "edge" in that grid (EQ-6i: 83 flat pixels of 49152), so the
+# fraction over so few pixels says nothing. HYPOTHESIS: 5% of the compared pixels is the working threshold.
+MIN_FLAT_FRACTION_SCENE = 0.05
+
+
+def flat_gate_applies(metrics, scene):
+    """True when frac_within_flat is gated: always outside scene mode, and in scene mode only if enough pixels are flat."""
+    if not scene:
+        return True
+    total = metrics["flat"] + metrics["edge"]
+    return total > 0 and metrics["flat"] >= MIN_FLAT_FRACTION_SCENE * total
 
 
 def shift_tolerant_within(a, b, width, height, mask=None):
@@ -673,7 +685,10 @@ def compare(capture, reference, mapping, scene=False, masks=None, mask=None,
         # hard edge the 1.25x resampling legitimately mixes neighbouring cells,
         # which the structural checks below cover.  The edge-pixel fraction
         # (T = 16) is still reported.
-        if ds_metrics["frac_within_flat"] < MIN_WITHIN_FRACTION:
+        if scene and not flat_gate_applies(ds_metrics, scene):
+            report.append(("flat_gate", "skipped (%d flat pixels, under %.0f%% of the compared pixels)"
+                           % (ds_metrics["flat"], MIN_FLAT_FRACTION_SCENE * 100.0)))
+        elif ds_metrics["frac_within_flat"] < MIN_WITHIN_FRACTION:
             reasons.append("ds.frac_within_flat %.4f < %.2f"
                            % (ds_metrics["frac_within_flat"],
                               MIN_WITHIN_FRACTION))

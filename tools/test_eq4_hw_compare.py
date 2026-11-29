@@ -176,6 +176,33 @@ class Eq4SceneModeTest(unittest.TestCase):
         self.assertNotIn("ds.frac_within_shift1", normal)
         self.assertEqual(scene["verdict"], "PASS", scene)
 
+    def test_flat_gate_helper(self):
+        sys.path.insert(0, TOOLS_DIR)
+        try:
+            import eq4_hw_compare as tool
+        finally:
+            sys.path.remove(TOOLS_DIR)
+        few = {"flat": 83, "edge": 49069}
+        many = {"flat": 5000, "edge": 44152}
+        self.assertTrue(tool.flat_gate_applies(few, False))      # outside scene mode: always gated
+        self.assertFalse(tool.flat_gate_applies(few, True))      # scene mode, 0.2% flat: skipped
+        self.assertTrue(tool.flat_gate_applies(many, True))      # scene mode, 10% flat: gated
+        self.assertTrue(tool.flat_gate_applies({"flat": 2457, "edge": 46695}, True) is False)   # just under 5% (2457.6)
+        self.assertTrue(tool.flat_gate_applies({"flat": 2458, "edge": 46694}, True))    # just over 5%
+        self.assertFalse(tool.flat_gate_applies({"flat": 0, "edge": 0}, True))
+
+    def test_flat_gate_skipped_line_in_scene_mode_cli(self):
+        # a reference made of 2 px wide stripes of two classes: nearly every pixel is an edge pixel in the class grid
+        stripes = [WHITE if (x // 2) % 2 == 0 else RED
+                   for y in range(DS_H) for x in range(DS_W)]
+        ref_ppm = os.path.join(self.tmp, "stripes.ppm")
+        write_ppm(ref_ppm, stripes)
+        capture = self._capture(stripes, "stripes.png")
+        scene = parse_report(run_tool_scene(capture, ref_ppm).stdout)
+        normal = parse_report(run_tool(capture, ref_ppm).stdout)
+        self.assertIn("flat_gate", scene)
+        self.assertNotIn("flat_gate", normal)
+
     def test_wrong_colours_fail_in_scene_mode(self):
         grey = (128, 128, 128)
         wrong = list(self.reference)
