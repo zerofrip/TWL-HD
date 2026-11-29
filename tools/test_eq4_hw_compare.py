@@ -612,5 +612,147 @@ class RealStaticScenesCompareTest(unittest.TestCase):
         self.assertEqual(report["bbox_dev_top"], "4", report)
 
 
+@unittest.skipIf(DISCOVER_SKIP,
+                 "run once via the test-eq4-hw-compare make target; discover "
+                 "skips it to avoid a double run")
+@unittest.skipUnless(HAVE_PIL, "PIL is not installed, so capture PNGs cannot "
+                              "be read or synthesised (labelled skip)")
+class Eq4MaskTest(unittest.TestCase):
+    """Tests for the --mask option (EQ-6b)."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="eq4-mask-")
+        self.reference_ppm = os.path.join(self.tmp, "reference.ppm")
+        write_ppm(self.reference_ppm, synthetic_reference())
+        self.reference = synthetic_reference()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def _capture(self, pixels, name="capture.png"):
+        path = os.path.join(self.tmp, name)
+        write_capture(path, pixels)
+        return path
+
+    def run_tool_with_masks(self, capture, reference, masks):
+        """Run the tool with --mask options."""
+        cmd = [sys.executable, CLI, "--capture", capture,
+               "--reference", reference, "--mapping", MAPPING]
+        for m in masks:
+            cmd.extend(["--mask", m])
+        return subprocess.run(cmd, capture_output=True, text=True)
+
+    def test_wrong_colour_block_fails_without_mask_passes_with_mask(self):
+        """(a) A wrong-colour region fails per-pixel metrics without the mask
+        and passes when masked. Class stats are intentionally unaffected by mask."""
+        # Corrupt the ENTIRE white block uniformly to off-white (240,240,240).
+        # This keeps the 'white' class (centroid unchanged, area 3072) but makes
+        # all 3072 flat pixels exceed TOL_FLAT (diff=15 > 8), so
+        # ds.frac_within_flat < 0.95 -> FAIL.
+        corrupted = list(self.reference)
+        offwhite = (240, 240, 240)
+        for y in range(32, 80):
+            for x in range(32, 96):
+                corrupted[y * DS_W + x] = offwhite
+        capture = self._capture(corrupted, "corrupted.png")
+
+        # Without mask: per-pixel flat metrics should FAIL (frac_within_flat < 0.95)
+        result = run_tool(capture, self.reference_ppm)
+        report = parse_report(result.stdout)
+        self.assertEqual(report["verdict"], "FAIL", result.stdout)
+        self.assertLess(float(report["ds.frac_within_flat"]), 0.95)
+        self.assertIn("ds.frac_within_flat", report["reason"])
+
+        # With mask covering the white block (32,32,95,79): should PASS
+        masked_result = self.run_tool_with_masks(
+            capture, self.reference_ppm, ["32,32,95,79"])
+        masked_report = parse_report(masked_result.stdout)
+        self.assertEqual(masked_report["verdict"], "PASS", masked_result.stdout)
+        self.assertEqual(masked_report["mask_rects"], "1")
+        self.assertEqual(masked_report["mask_pixels"], "3072")  # 64*48
+
+    def test_mask_pixels_equals_rectangle_area(self):
+        """(b) mask_pixels equals the rectangle area (width × height)."""
+        capture = self._capture(self.reference)
+        # Mask a 10x20 rectangle at (50, 60) -> (59, 79)
+        result = self.run_tool_with_masks(
+            capture, self.reference_ppm, ["50,60,59,79"])
+        report = parse_report(result.stdout)
+        self.assertEqual(report["verdict"], "PASS", result.stdout)
+        self.assertEqual(report["mask_rects"], "1")
+        # Area = (59-50+1) * (79-60+1) = 10 * 20 = 200
+        self.assertEqual(report["mask_pixels"], "200")
+
+    def test_overlapping_rectangles_counted_once(self):
+        """(c) Overlapping rectangles are counted once (union area)."""
+        capture = self._capture(self.reference)
+        # Two overlapping rectangles: (0,0,100,100) and (50,50,150,150)
+        # Union area = 101*101 + 101*101 - 51*51 = 10201 + 10201 - 2601 = 17801
+        result = self.run_tool_with_masks(
+            capture, self.reference_ppm, ["0,0,100,100", "50,50,150,150"])
+        report = parse_report(result.stdout)
+        self.assertEqual(report["verdict"], "PASS", result.stdout)
+        self.assertEqual(report["mask_rects"], "2")
+        self.assertEqual(report["mask_pixels"], "17801")
+
+    def test_invalid_mask_x0_gt_x1_exits_two(self):
+        """(d) Invalid mask X0>X1 exits 2."""
+        capture = self._capture(self.reference)
+        result = self.run_tool_with_masks(
+            capture, self.reference_ppm, ["100,50,50,100"])  # X0 > X1
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("X0<=X1", result.stderr)
+
+    def test_invalid_mask_out_of_range_exits_two(self):
+        """(d) Invalid mask coordinate out of range exits 2."""
+        capture = self._capture(self.reference)
+        # X out of range (256 is invalid, max is 255)
+        result = self.run_tool_with_masks(
+            capture, self.reference_ppm, ["0,0,256,100"])
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("out of range", result.stderr)
+
+        # Y out of range (192 is invalid, max is 191)
+        result = self.run_tool_with_masks(
+            capture, self.reference_ppm, ["0,0,100,192"])
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("out of range", result.stderr)
+
+    def test_invalid_mask_wrong_field_count_exits_two(self):
+        """(d) Invalid mask wrong field count exits 2."""
+        capture = self._capture(self.reference)
+        # Only 3 fields
+        result = self.run_tool_with_masks(
+            capture, self.reference_ppm, ["0,0,100"])
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("expected exactly 4 fields", result.stderr)
+
+        # 5 fields
+        result = self.run_tool_with_masks(
+            capture, self.reference_ppm, ["0,0,100,100,extra"])
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("expected exactly 4 fields", result.stderr)
+
+    def test_full_mask_is_not_comparable(self):
+        """(e) A mask that covers all DS pixels gives verdict NOT-COMPARABLE."""
+        capture = self._capture(self.reference)
+        # Mask the entire DS space: 0..255, 0..191
+        result = self.run_tool_with_masks(
+            capture, self.reference_ppm, ["0,0,255,191"])
+        report = parse_report(result.stdout)
+        self.assertEqual(report["verdict"], "NOT-COMPARABLE", result.stdout)
+        self.assertIn("all DS pixels are masked", report["reason"])
+        self.assertEqual(report["mask_rects"], "1")
+        self.assertEqual(report["mask_pixels"], str(DS_W * DS_H))  # 49152
+
+    def test_without_mask_no_mask_lines_in_output(self):
+        """(f) Running without --mask produces no line containing 'mask_'."""
+        capture = self._capture(self.reference)
+        result = run_tool(capture, self.reference_ppm)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for line in result.stdout.splitlines():
+            self.assertNotIn("mask_", line, f"Unexpected mask_ line: {line}")
+
+
 if __name__ == "__main__":
     unittest.main()
