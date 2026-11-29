@@ -396,6 +396,40 @@ def compare_pixels(a, b, width, height):
     }
 
 
+# Scene mode (natural scenes): the capture's 1.25x resampling moves fine texture
+# detail by up to one DS px, so a pixel also counts as matching when one of its
+# 8 neighbours in the other image is within tolerance. HYPOTHESIS: the minimum
+# fraction below is a working threshold, not measured against hardware.
+MIN_WITHIN_SHIFT1 = 0.85
+
+
+def shift_tolerant_within(a, b, width, height):
+    """Fraction of pixels of a whose best 3x3-neighbourhood match in b is within
+    the same per-pixel tolerance as compare_pixels (flat 8, edge/blended 16)."""
+    grid_a = _class_grid(a)
+    grid_b = _class_grid(b)
+    edge_a = _edge_mask(grid_a, width, height)
+    edge_b = _edge_mask(grid_b, width, height)
+    within = 0
+    for y in range(height):
+        for x in range(width):
+            index = y * width + x
+            pa = a[index]
+            best = 256
+            for ny in range(max(0, y - 1), min(height, y + 2)):
+                for nx in range(max(0, x - 1), min(width, x + 2)):
+                    pb = b[ny * width + nx]
+                    error = max(abs(pa[0] - pb[0]), abs(pa[1] - pb[1]),
+                                abs(pa[2] - pb[2]))
+                    if error < best:
+                        best = error
+            allowed = TOL_BLENDED if (edge_a[index] or edge_b[index]) \
+                else TOL_FLAT
+            if best <= allowed:
+                within += 1
+    return within / (width * height)
+
+
 def class_stats(pixels):
     counts = {name: 0 for name, _ in CLASSES}
     sums = {name: [0, 0] for name, _ in CLASSES}
@@ -424,7 +458,7 @@ def _fmt(value):
 # Comparison
 # --------------------------------------------------------------------------
 
-def compare(capture, reference, mapping):
+def compare(capture, reference, mapping, scene=False):
     """Return the report dict (all values already printable)."""
     ds_capture = capture_to_ds(capture, mapping)
     upsampled, region_w, region_h = reference_to_capture(reference, mapping)
@@ -436,6 +470,8 @@ def compare(capture, reference, mapping):
         region.extend(capture[row:row + region_w])
 
     ds_metrics = compare_pixels(reference, ds_capture, DS_W, DS_H)
+    shift1 = shift_tolerant_within(reference, ds_capture, DS_W, DS_H) \
+        if scene else None
     capture_metrics = compare_pixels(upsampled, region, region_w, region_h)
 
     ref_bbox, ref_nonbg = nonbg_bbox(reference, DS_W, DS_H)
@@ -474,6 +510,9 @@ def compare(capture, reference, mapping):
             report.append(("class_%s_%s_centroid_y" % (name, side),
                            _fmt(cy)))
 
+    if scene:
+        report.append(("mode", "scene (colour-class centroid checks off)"))
+        report.append(("ds.frac_within_shift1", _fmt(shift1)))
     reasons = []
     verdict = "PASS"
     if cap_nonbg == 0 or cap_bbox is None:
@@ -498,7 +537,10 @@ def compare(capture, reference, mapping):
             reasons.append("ds.frac_within_flat %.4f < %.2f"
                            % (ds_metrics["frac_within_flat"],
                               MIN_WITHIN_FRACTION))
-        for name, _ in CLASSES:
+        if scene and shift1 < MIN_WITHIN_SHIFT1:
+            reasons.append("ds.frac_within_shift1 %.4f < %.2f"
+                           % (shift1, MIN_WITHIN_SHIFT1))
+        for name, _ in ([] if scene else CLASSES):
             ref_count, ref_cx, ref_cy = ref_classes[name]
             cap_count, cap_cx, cap_cy = cap_classes[name]
             if ref_count < MIN_CLASS_AREA:
@@ -562,6 +604,11 @@ def build_parser():
                              "wrap guard, default; uniform border rows are "
                              "reported as undetermined), on (forced; skips "
                              "already-corrected marker), off (never)")
+    parser.add_argument("--scene", action="store_true",
+                        help="natural-scene mode: the fixed colour classes "
+                             "(white/red/green/blue/yellow) are test-pattern "
+                             "colours and are not used; adds the "
+                             "shift-tolerant match fraction")
     return parser
 
 
@@ -581,7 +628,7 @@ def main(argv=None):
     except InputError as exc:
         print("eq4_hw_compare: error: %s" % exc, file=sys.stderr)
         return 2
-    report = compare(capture, reference, mapping)
+    report = compare(capture, reference, mapping, scene=args.scene)
     for key, value in report:
         print("%s=%s" % (key, value))
     verdict = dict(report)["verdict"]

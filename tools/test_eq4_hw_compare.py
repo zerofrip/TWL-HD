@@ -117,6 +117,89 @@ def parse_report(stdout):
     return dict(line.split("=", 1) for line in stdout.splitlines() if "=" in line)
 
 
+def run_tool_scene(capture, reference):
+    return subprocess.run(
+        [sys.executable, CLI, "--scene", "--capture", capture,
+         "--reference", reference],
+        capture_output=True, text=True)
+
+
+@unittest.skipIf(DISCOVER_SKIP,
+                 "run once via the test-eq4-hw-compare make target; discover "
+                 "skips it to avoid a double run")
+@unittest.skipUnless(HAVE_PIL, "PIL is not installed (labelled skip)")
+class Eq4SceneModeTest(unittest.TestCase):
+    """--scene: natural scenes. The fixed colour classes are test-pattern
+    colours, so their centroids are not checked; the shift-tolerant match
+    fraction is reported and gated (threshold is a labelled HYPOTHESIS)."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="eq4-scene-")
+        self.reference = synthetic_reference()
+        self.reference_ppm = os.path.join(self.tmp, "reference.ppm")
+        write_ppm(self.reference_ppm, self.reference)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def _capture(self, pixels, name):
+        path = os.path.join(self.tmp, name)
+        write_capture(path, pixels)
+        return path
+
+    def test_identity_passes_and_reports_shift_fraction(self):
+        result = run_tool_scene(self._capture(self.reference, "id.png"),
+                                self.reference_ppm)
+        report = parse_report(result.stdout)
+        self.assertEqual(report["verdict"], "PASS", result.stdout)
+        self.assertGreaterEqual(float(report["ds.frac_within_shift1"]), 0.99)
+        self.assertIn("scene", report["mode"])
+
+    def test_class_centroid_is_ignored_in_scene_mode_only(self):
+        # The yellow block moves up 4 DS px (inside the overall bbox); the rest is unchanged.
+        moved = list(self.reference)
+        yellow = YELLOW
+        for y in range(DS_H):
+            for x in range(DS_W):
+                if moved[y * DS_W + x] == yellow:
+                    moved[y * DS_W + x] = BLACK
+        for colour, x0, y0, width, height in BLOCKS:
+            if colour == yellow:
+                for y in range(y0 - 4, y0 + height - 4):
+                    for x in range(x0, x0 + width):
+                        moved[y * DS_W + x] = yellow
+        capture = self._capture(moved, "moved.png")
+        normal = parse_report(run_tool(capture, self.reference_ppm).stdout)
+        scene = parse_report(run_tool_scene(capture, self.reference_ppm).stdout)
+        self.assertEqual(normal["verdict"], "FAIL")
+        self.assertIn("yellow centroid", normal["reason"])
+        self.assertNotIn("ds.frac_within_shift1", normal)
+        self.assertEqual(scene["verdict"], "PASS", scene)
+
+    def test_wrong_colours_fail_in_scene_mode(self):
+        grey = (128, 128, 128)
+        wrong = list(self.reference)
+        for colour in (WHITE, RED, GREEN, BLUE):
+            wrong = recolour(wrong, colour, grey)
+        report = parse_report(run_tool_scene(
+            self._capture(wrong, "wrong.png"), self.reference_ppm).stdout)
+        self.assertEqual(report["verdict"], "FAIL")
+        self.assertLess(float(report["ds.frac_within_shift1"]), 0.85)
+
+    def test_shift_tolerance_is_one_pixel_not_four(self):
+        # Neighbourhood match lifts a 1 DS px shift, not a 4 DS px shift.
+        one = parse_report(run_tool_scene(
+            self._capture(shift(self.reference, 1, 0), "s1.png"),
+            self.reference_ppm).stdout)
+        four = parse_report(run_tool_scene(
+            self._capture(shift(self.reference, 4, 0), "s4.png"),
+            self.reference_ppm).stdout)
+        self.assertGreater(float(one["ds.frac_within_shift1"]),
+                           float(one["ds.frac_within"]))
+        self.assertGreater(float(one["ds.frac_within_shift1"]),
+                           float(four["ds.frac_within_shift1"]))
+
+
 @unittest.skipIf(DISCOVER_SKIP,
                  "run once via the test-eq4-hw-compare make target; discover "
                  "skips it to avoid a double run")
