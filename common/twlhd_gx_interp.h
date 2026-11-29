@@ -25,6 +25,16 @@ typedef struct {
     float rgba[4]; /* r, g, b, a in 0..1 (alpha from POLYGON_ATTR, see stats). */
 } TwlhdGxVertex;
 
+/* Per output triangle (optional parallel array, one entry per 3 output vertices):
+ * the polygon id (POLYGON_ATTR bits 24..29 applied at BEGIN_VTXS) and a polygon
+ * sequence number. One DS polygon is a triangle or a quad: the two triangles of
+ * a split quad share the number; every triangle of a triangle strip is its own
+ * polygon. Used for edge marking (TWLHD edge segments). */
+typedef struct {
+    uint8_t poly_id;
+    uint32_t poly_seq;
+} TwlhdGxPolyMeta;
+
 /* 16 bytes: texture state at the VTX command that produced the vertex. */
 typedef struct {
     float s, t;              /* s1.11.4 latched (and transformed per mode). */
@@ -159,6 +169,32 @@ TwlhdGxResult twlhd_gx_interpret_auto(const TwlhdV2View *view,
                                       TwlhdGxStats *stats,
                                       TwlhdGxTexVertex *tex_out,
                                       uint32_t flags, uint32_t *used_flags);
+
+/*
+ * twlhd_gx_interpret_opts() / twlhd_gx_interpret_auto() plus an optional meta
+ * array. meta_out == NULL behaves exactly like the function without _meta.
+ * Otherwise it must hold out_capacity_vertices / 3 entries; entry i describes
+ * output triangle i (vertices 3i..3i+2). As with tex_out, the auto variant
+ * leaves the arrays of the pass whose result is returned.
+ */
+TwlhdGxResult twlhd_gx_interpret_opts_meta(const TwlhdV2View *view,
+                                           TwlhdGxVertex *out,
+                                           uint32_t out_capacity_vertices,
+                                           uint32_t *out_vertex_count,
+                                           TwlhdGxViewport *viewport,
+                                           TwlhdGxStats *stats,
+                                           TwlhdGxTexVertex *tex_out,
+                                           uint32_t flags,
+                                           TwlhdGxPolyMeta *meta_out);
+TwlhdGxResult twlhd_gx_interpret_auto_meta(const TwlhdV2View *view,
+                                           TwlhdGxVertex *out,
+                                           uint32_t out_capacity_vertices,
+                                           uint32_t *out_vertex_count,
+                                           TwlhdGxViewport *viewport,
+                                           TwlhdGxStats *stats,
+                                           TwlhdGxTexVertex *tex_out,
+                                           uint32_t flags, uint32_t *used_flags,
+                                           TwlhdGxPolyMeta *meta_out);
 
 const char *twlhd_gx_result_string(TwlhdGxResult result);
 

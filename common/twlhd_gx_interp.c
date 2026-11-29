@@ -77,6 +77,11 @@ typedef struct {
     uint32_t mode;          /* 0=projection, 1/2=position, 3=texture. */
     GxVertexPos cur;        /* last emitted/updated vertex position. */
     float rgba[4];          /* latched colour; rgba[3] comes from the alpha. */
+    TwlhdGxPolyMeta *meta_out; /* optional, one entry per output triangle. */
+    uint32_t pending_poly_id;  /* POLYGON_ATTR bits 24..29. */
+    uint32_t applied_poly_id;  /* copied from pending at BEGIN_VTXS. */
+    uint32_t poly_seq_next;    /* next polygon sequence number. */
+    uint32_t cur_poly_seq;     /* sequence number of the polygon being emitted. */
     uint32_t pending_alpha; /* raw 5-bit POLYGON_ATTR alpha, default 31. */
     uint32_t applied_alpha; /* raw alpha copied from pending at BEGIN_VTXS. */
 
@@ -658,6 +663,12 @@ static int cull_polygon(GxInterp *g, const TwlhdGxVertex *a,
     return 0;
 }
 
+/* One DS polygon (a triangle or a quad, which is split into two triangles) is
+ * about to be emitted: give it the next sequence number. */
+static void begin_polygon(GxInterp *g) {
+    g->cur_poly_seq = g->poly_seq_next++;
+}
+
 static int emit_triangle(GxInterp *g, const TwlhdGxVertex *a,
                          const TwlhdGxVertex *b, const TwlhdGxVertex *c,
                          const TwlhdGxTexVertex *ta,
@@ -666,6 +677,10 @@ static int emit_triangle(GxInterp *g, const TwlhdGxVertex *a,
     if (g->out_capacity - g->out_count < 3u) {
         g->stats->capacity_dropped += 3u;
         return 0;
+    }
+    if (g->meta_out) {
+        g->meta_out[g->out_count / 3u].poly_id = (uint8_t)g->applied_poly_id;
+        g->meta_out[g->out_count / 3u].poly_seq = g->cur_poly_seq;
     }
     g->out[g->out_count] = *a;
     if (g->tex_out) g->tex_out[g->out_count] = *ta;
@@ -717,6 +732,7 @@ static int add_primitive_vertex(GxInterp *g, const TwlhdGxVertex *v,
         g->prim_tex_buf[g->prim_count] = *tv;
         g->prim_count++;
         if (g->prim_count == 3u) {
+            begin_polygon(g);
             if (!cull_polygon(g, &g->prim_buf[0], &g->prim_buf[1],
                               &g->prim_buf[2]) &&
                 !emit_triangle(g, &g->prim_buf[0], &g->prim_buf[1],
@@ -734,6 +750,7 @@ static int add_primitive_vertex(GxInterp *g, const TwlhdGxVertex *v,
         g->prim_tex_buf[g->prim_count] = *tv;
         g->prim_count++;
         if (g->prim_count == 4u) {
+            begin_polygon(g);
             if (cull_polygon(g, &g->prim_buf[0], &g->prim_buf[1],
                              &g->prim_buf[2])) {
                 g->prim_emitted = 1;
@@ -760,6 +777,7 @@ static int add_primitive_vertex(GxInterp *g, const TwlhdGxVertex *v,
         g->prim_tex_buf[g->prim_count] = *tv;
         g->prim_count++;
         if (g->prim_count == 3u) {
+            begin_polygon(g);
             if ((g->prim_tri_index & 1u) == 0u) {
                 if (!cull_polygon(g, &g->prim_buf[0], &g->prim_buf[1],
                                   &g->prim_buf[2]) &&
@@ -792,6 +810,7 @@ static int add_primitive_vertex(GxInterp *g, const TwlhdGxVertex *v,
         g->prim_tex_buf[g->prim_count] = *tv;
         g->prim_count++;
         if (g->prim_count == 4u) {
+            begin_polygon(g);
             if (!cull_polygon(g, &g->prim_buf[0], &g->prim_buf[1],
                               &g->prim_buf[3])) {
                 if (!emit_triangle(g, &g->prim_buf[0], &g->prim_buf[1],
@@ -1030,6 +1049,7 @@ static TwlhdGxResult process_command(GxInterp *g, uint32_t id,
         g->pending_alpha = (params[0] >> 16) & 0x1Fu;
         g->pending_light_mask = params[0] & 0xFu;
         g->pending_cull = (params[0] >> 6) & 0x3u;
+        g->pending_poly_id = (params[0] >> 24) & 0x3Fu;
         break;
 
     case TWLHD_V2_CMD_NORMAL:
@@ -1187,6 +1207,7 @@ static TwlhdGxResult process_command(GxInterp *g, uint32_t id,
         g->applied_alpha = g->pending_alpha;
         g->applied_light_mask = g->pending_light_mask;
         g->applied_cull = g->pending_cull;
+        g->applied_poly_id = g->pending_poly_id;
         g->rgba[3] = gx_alpha_float(g->applied_alpha);
         if (g->applied_alpha == 0u) {
             g->stats->alpha_wireframe_polys++;
@@ -1250,6 +1271,20 @@ TwlhdGxResult twlhd_gx_interpret_opts(const TwlhdV2View *view,
                                       TwlhdGxStats *stats,
                                       TwlhdGxTexVertex *tex_out,
                                       uint32_t flags) {
+    return twlhd_gx_interpret_opts_meta(view, out, out_capacity_vertices,
+                                        out_vertex_count, viewport, stats,
+                                        tex_out, flags, NULL);
+}
+
+TwlhdGxResult twlhd_gx_interpret_opts_meta(const TwlhdV2View *view,
+                                           TwlhdGxVertex *out,
+                                           uint32_t out_capacity_vertices,
+                                           uint32_t *out_vertex_count,
+                                           TwlhdGxViewport *viewport,
+                                           TwlhdGxStats *stats,
+                                           TwlhdGxTexVertex *tex_out,
+                                           uint32_t flags,
+                                           TwlhdGxPolyMeta *meta_out) {
     GxInterp g;
     uint32_t i = 0u;
     TwlhdGxResult result = TWLHD_GX_OK;
@@ -1265,6 +1300,7 @@ TwlhdGxResult twlhd_gx_interpret_opts(const TwlhdV2View *view,
     g.view = view;
     g.out = out;
     g.tex_out = tex_out;
+    g.meta_out = meta_out;
     g.out_capacity = out_capacity_vertices;
     g.out_count = 0u;
     g.viewport = viewport;
@@ -1376,16 +1412,32 @@ TwlhdGxResult twlhd_gx_interpret_auto(const TwlhdV2View *view,
                                       TwlhdGxStats *stats,
                                       TwlhdGxTexVertex *tex_out,
                                       uint32_t flags, uint32_t *used_flags) {
-    TwlhdGxResult r = twlhd_gx_interpret_opts(view, out, out_capacity_vertices,
-                                              out_vertex_count, viewport, stats,
-                                              tex_out, flags);
+    return twlhd_gx_interpret_auto_meta(view, out, out_capacity_vertices,
+                                        out_vertex_count, viewport, stats,
+                                        tex_out, flags, used_flags, NULL);
+}
+
+TwlhdGxResult twlhd_gx_interpret_auto_meta(const TwlhdV2View *view,
+                                           TwlhdGxVertex *out,
+                                           uint32_t out_capacity_vertices,
+                                           uint32_t *out_vertex_count,
+                                           TwlhdGxViewport *viewport,
+                                           TwlhdGxStats *stats,
+                                           TwlhdGxTexVertex *tex_out,
+                                           uint32_t flags, uint32_t *used_flags,
+                                           TwlhdGxPolyMeta *meta_out) {
+    TwlhdGxResult r = twlhd_gx_interpret_opts_meta(view, out,
+                                                   out_capacity_vertices,
+                                                   out_vertex_count, viewport,
+                                                   stats, tex_out, flags,
+                                                   meta_out);
 
     if (used_flags) *used_flags = flags;
     if (r == TWLHD_GX_ERR_CAPACITY && (flags & TWLHD_GX_OPT_CULL) == 0u) {
         flags |= TWLHD_GX_OPT_CULL;
-        r = twlhd_gx_interpret_opts(view, out, out_capacity_vertices,
-                                    out_vertex_count, viewport, stats, tex_out,
-                                    flags);
+        r = twlhd_gx_interpret_opts_meta(view, out, out_capacity_vertices,
+                                         out_vertex_count, viewport, stats,
+                                         tex_out, flags, meta_out);
         if (used_flags) *used_flags = flags;
     }
     return r;
