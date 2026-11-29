@@ -16,6 +16,7 @@
 #include <stdint.h>
 
 #include "twlhd_gx_interp.h"
+#include "twlhd_v2_parse.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -45,6 +46,20 @@ typedef struct {
 uint32_t twlhd_gx_edge_segments(const TwlhdGxVertex *v, const TwlhdGxPolyMeta *meta, uint32_t triangle_count,
                                 TwlhdGxEdgeSeg *seg, uint32_t seg_cap,
                                 TwlhdGxEdgeWork *work, uint32_t work_cap, int *truncated);
+
+/* keep_flags of twlhd_gx_edge_segments_ex(): which remaining edges are returned. */
+#define TWLHD_GX_EDGE_KEEP_SHARED_DIFF 0x1u  /* edge with a polygon of another id on its other side */
+#define TWLHD_GX_EDGE_KEEP_UNSHARED 0x2u     /* edge no other polygon touches (silhouette, or an unmatched mesh) */
+uint32_t twlhd_gx_edge_segments_ex(const TwlhdGxVertex *v, const TwlhdGxPolyMeta *meta, uint32_t triangle_count,
+                                   TwlhdGxEdgeSeg *seg, uint32_t seg_cap,
+                                   TwlhdGxEdgeWork *work, uint32_t work_cap, int *truncated, uint32_t keep_flags);
+
+/*
+ * Edge marking state from the RSTA writes of a frame: *enabled = DISP3DCNT (0x04000060) bit 5 of the last write, colours =
+ * the edge colour table (0x04000330 + 2 * i, 16-bit writes, or 32-bit writes of two entries; last write wins; entries
+ * never written stay 0). Returns 1 when DISP3DCNT was written at all, otherwise 0 (then *enabled = 0).
+ */
+int twlhd_gx_edge_config_from_view(const TwlhdV2View *view, int *enabled, uint16_t colours[8]);
 
 /*
  * Expand segments into thin quads: 6 vertices per segment, centred on the segment, width_ndc_x / width_ndc_y wide in

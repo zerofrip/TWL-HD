@@ -38,6 +38,10 @@ int twlhd_gx_texture_has_alpha(uint32_t teximage_param);
 uint32_t twlhd_gx_order_translucent(TwlhdGxVertex *v, TwlhdGxTexVertex *t, uint32_t count, uint16_t *scratch,
                                     uint32_t scratch_cap);
 
+/* Same, and the per-triangle polygon meta array m (count / 3 entries, may be NULL) is permuted the same way. */
+uint32_t twlhd_gx_order_translucent_meta(TwlhdGxVertex *v, TwlhdGxTexVertex *t, TwlhdGxPolyMeta *m, uint32_t count,
+                                         uint16_t *scratch, uint32_t scratch_cap);
+
 #ifdef __cplusplus
 }
 #endif

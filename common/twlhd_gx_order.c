@@ -16,6 +16,11 @@ static int triangle_is_translucent(const TwlhdGxVertex *v, const TwlhdGxTexVerte
 
 uint32_t twlhd_gx_order_translucent(TwlhdGxVertex *v, TwlhdGxTexVertex *t, uint32_t count, uint16_t *scratch,
                                     uint32_t scratch_cap) {
+    return twlhd_gx_order_translucent_meta(v, t, 0, count, scratch, scratch_cap);
+}
+
+uint32_t twlhd_gx_order_translucent_meta(TwlhdGxVertex *v, TwlhdGxTexVertex *t, TwlhdGxPolyMeta *m, uint32_t count,
+                                         uint16_t *scratch, uint32_t scratch_cap) {
     uint32_t tris = count / 3u;
     uint32_t opaque = 0u;
     uint32_t i, o, tr;
@@ -46,6 +51,7 @@ uint32_t twlhd_gx_order_translucent(TwlhdGxVertex *v, TwlhdGxTexVertex *t, uint3
         uint32_t src, j;
         TwlhdGxVertex hold_v[3];
         TwlhdGxTexVertex hold_t[3];
+        TwlhdGxPolyMeta hold_m = {0u, 0u};
         uint32_t k;
 
         if ((scratch[i] & 0x8000u) != 0u || (uint32_t)scratch[i] == i) {
@@ -58,11 +64,17 @@ uint32_t twlhd_gx_order_translucent(TwlhdGxVertex *v, TwlhdGxTexVertex *t, uint3
                 hold_t[k] = t[i * 3u + k];
             }
         }
+        if (m) {
+            hold_m = m[i];
+        }
         j = i;
         for (;;) {
             src = scratch[j] & 0x7FFFu;
             scratch[j] |= 0x8000u;
             if (src == i) {
+                if (m) {
+                    m[j] = hold_m;
+                }
                 for (k = 0u; k < 3u; k++) {
                     v[j * 3u + k] = hold_v[k];
                     if (t) {
@@ -70,6 +82,9 @@ uint32_t twlhd_gx_order_translucent(TwlhdGxVertex *v, TwlhdGxTexVertex *t, uint3
                     }
                 }
                 break;
+            }
+            if (m) {
+                m[j] = m[src];
             }
             for (k = 0u; k < 3u; k++) {
                 v[j * 3u + k] = v[src * 3u + k];

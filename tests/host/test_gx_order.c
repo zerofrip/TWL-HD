@@ -166,6 +166,37 @@ static void test_random_against_naive_partition(void) {
     test_report("order/random-equals-naive-stable-partition");
 }
 
+static void test_meta_follows_the_triangles(void) {
+    TwlhdGxVertex v[12];
+    TwlhdGxTexVertex t[12];
+    TwlhdGxPolyMeta m[4];
+    uint16_t scratch[4];
+    uint32_t i;
+
+    make(v, t, 0, 1.0f, FMT_A5I3);     /* translucent */
+    make(v, t, 1, 1.0f, FMT_16C);      /* opaque */
+    make(v, t, 2, 0.5f, 0u);           /* translucent */
+    make(v, t, 3, 1.0f, 0u);           /* opaque */
+    for (i = 0; i < 4u; i++) {
+        m[i].poly_id = (uint8_t)(10u + i);
+        m[i].poly_seq = 100u + i;
+    }
+    CHECK_EQ_INT(twlhd_gx_order_translucent_meta(v, t, m, 12u, scratch, 4u), 6);
+    CHECK_EQ_INT(m[0].poly_seq, 101);
+    CHECK_EQ_INT(m[1].poly_seq, 103);
+    CHECK_EQ_INT(m[2].poly_seq, 100);
+    CHECK_EQ_INT(m[3].poly_seq, 102);
+    for (i = 0; i < 4u; i++) {
+        CHECK_EQ_INT(m[i].poly_id, 10 + (int)(m[i].poly_seq - 100u));
+        CHECK_EQ_INT((int)v[i * 3u].clip[0], (int)(m[i].poly_seq - 100u));
+    }
+    /* the meta array may be NULL */
+    make(v, t, 0, 1.0f, FMT_A5I3);
+    make(v, t, 1, 1.0f, FMT_16C);
+    CHECK_EQ_INT(twlhd_gx_order_translucent_meta(v, t, 0, 6u, scratch, 4u), 3);
+    test_report("order/meta-follows");
+}
+
 static char *slurp(const char *path, size_t *n) {
     FILE *f = fopen(path, "rb");
     char *b;
@@ -214,6 +245,7 @@ int main(void) {
     test_no_texture_array_and_remainder();
     test_scratch_too_small_leaves_everything();
     test_random_against_naive_partition();
+    test_meta_follows_the_triangles();
     test_arm11_wiring();
     return test_exit_code();
 }

@@ -41,6 +41,13 @@ static int same_key(const TwlhdGxEdgeWork *a, const TwlhdGxEdgeWork *b) {
 uint32_t twlhd_gx_edge_segments(const TwlhdGxVertex *v, const TwlhdGxPolyMeta *meta, uint32_t triangle_count,
                                 TwlhdGxEdgeSeg *seg, uint32_t seg_cap,
                                 TwlhdGxEdgeWork *work, uint32_t work_cap, int *truncated) {
+    return twlhd_gx_edge_segments_ex(v, meta, triangle_count, seg, seg_cap, work, work_cap, truncated,
+                                     TWLHD_GX_EDGE_KEEP_SHARED_DIFF | TWLHD_GX_EDGE_KEEP_UNSHARED);
+}
+
+uint32_t twlhd_gx_edge_segments_ex(const TwlhdGxVertex *v, const TwlhdGxPolyMeta *meta, uint32_t triangle_count,
+                                   TwlhdGxEdgeSeg *seg, uint32_t seg_cap,
+                                   TwlhdGxEdgeWork *work, uint32_t work_cap, int *truncated, uint32_t keep_flags) {
     uint32_t n = 0, i, k, written = 0;
 
     if (truncated) *truncated = 0;
@@ -100,6 +107,21 @@ uint32_t twlhd_gx_edge_segments(const TwlhdGxVertex *v, const TwlhdGxPolyMeta *m
         }
         for (a = i; a < j; a++) {
             if (work[a].keep == 2u) work[a].keep = 0u;
+        }
+        /* what is left: an edge with other (different-id) polygons on it, or an edge nobody else touches */
+        {
+            uint32_t left = 0u;
+            for (a = i; a < j; a++) {
+                if (work[a].keep) left++;
+            }
+            for (a = i; a < j; a++) {
+                if (!work[a].keep) continue;
+                if (left > 1u) {
+                    if (!(keep_flags & TWLHD_GX_EDGE_KEEP_SHARED_DIFF)) work[a].keep = 0u;
+                } else if (!(keep_flags & TWLHD_GX_EDGE_KEEP_UNSHARED)) {
+                    work[a].keep = 0u;
+                }
+            }
         }
         i = j;
     }
@@ -171,4 +193,31 @@ uint32_t twlhd_gx_edge_quads(const TwlhdGxEdgeSeg *seg, uint32_t n, const uint16
         written += 6u;
     }
     return written;
+}
+
+int twlhd_gx_edge_config_from_view(const TwlhdV2View *view, int *enabled, uint16_t colours[8]) {
+    uint32_t i, n;
+    int seen = 0;
+
+    if (enabled) *enabled = 0;
+    if (colours) {
+        for (i = 0; i < 8u; i++) colours[i] = 0u;
+    }
+    if (!view) return 0;
+    n = view->rsta_count;
+    for (i = 0; i < n; i++) {
+        uint32_t addr = twlhd_v2_rsta_addr(view, i);
+        uint32_t value = twlhd_v2_rsta_value(view, i);
+        uint32_t width = twlhd_v2_rsta_width(view, i);
+
+        if (addr == 0x04000060u) {
+            seen = 1;
+            if (enabled) *enabled = (value & 0x20u) != 0u;
+        } else if (colours && addr >= 0x04000330u && addr < 0x04000340u) {
+            uint32_t idx = (addr - 0x04000330u) / 2u;
+            colours[idx] = (uint16_t)(value & 0xFFFFu);
+            if (width >= 4u && idx + 1u < 8u) colours[idx + 1u] = (uint16_t)((value >> 16) & 0xFFFFu);
+        }
+    }
+    return seen;
 }

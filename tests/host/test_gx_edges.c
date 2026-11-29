@@ -201,6 +201,9 @@ static void test_neighbours_same_and_different_id(void) {
     m[2].poly_id = 9u;
     m[3].poly_id = 9u;
     CHECK_EQ_INT(segs(v, m, 4u, 32u, NULL), 8u);        /* different id: the shared edge stays, once per owner */
+    CHECK_EQ_INT(twlhd_gx_edge_segments_ex(v, m, 4u, g_seg, 32u, g_work, 64u, NULL, TWLHD_GX_EDGE_KEEP_SHARED_DIFF), 2u);
+    CHECK_EQ_INT(twlhd_gx_edge_segments_ex(v, m, 4u, g_seg, 32u, g_work, 64u, NULL, TWLHD_GX_EDGE_KEEP_UNSHARED), 6u);
+    CHECK_EQ_INT(twlhd_gx_edge_segments_ex(v, m, 4u, g_seg, 32u, g_work, 64u, NULL, 0u), 0u);
     test_report("edges/neighbour-ids");
 }
 
@@ -269,6 +272,49 @@ static void test_quads(void) {
     test_report("edges/quads");
 }
 
+/* ---------------------------------------------------------------- edge configuration */
+
+static void put_rsta(uint8_t *o, uint32_t addr, uint32_t value, uint32_t width) {
+    uint32_t w[4] = {addr, value, 0u, width};
+    uint32_t i, b;
+    for (i = 0; i < 4u; i++) {
+        for (b = 0; b < 4u; b++) o[i * 4u + b] = (uint8_t)((w[i] >> (8u * b)) & 0xFFu);
+    }
+}
+
+static void test_config_from_view(void) {
+    uint8_t rsta[16 * 6];
+    TwlhdV2View view;
+    uint16_t col[8];
+    int en = 9;
+
+    memset(&view, 0, sizeof view);
+    view.rsta = rsta;
+    put_rsta(rsta + 0, 0x04000060u, 0x39u, 2u);                 /* bit 5 set */
+    put_rsta(rsta + 16, 0x04000330u, 0x1084u, 2u);              /* entry 0, 16-bit write */
+    put_rsta(rsta + 32, 0x04000332u, 0x2108u, 2u);
+    put_rsta(rsta + 48, 0x04000338u, 0x7FFF5294u, 4u);          /* entries 4 and 5, one 32-bit write */
+    put_rsta(rsta + 64, 0x0400033Eu, 0x00FFu, 2u);              /* entry 7 */
+    view.rsta_count = 5;
+    CHECK_EQ_INT(twlhd_gx_edge_config_from_view(&view, &en, col), 1);
+    CHECK_EQ_INT(en, 1);
+    CHECK_EQ_INT(col[0], 0x1084);
+    CHECK_EQ_INT(col[1], 0x2108);
+    CHECK_EQ_INT(col[2], 0);
+    CHECK_EQ_INT(col[4], 0x5294);
+    CHECK_EQ_INT(col[5], 0x7FFF);
+    CHECK_EQ_INT(col[7], 0x00FF);
+    put_rsta(rsta + 80, 0x04000060u, 0x19u, 2u);                /* later write: bit 5 clear, last write wins */
+    view.rsta_count = 6;
+    CHECK_EQ_INT(twlhd_gx_edge_config_from_view(&view, &en, col), 1);
+    CHECK_EQ_INT(en, 0);
+    view.rsta_count = 0;
+    CHECK_EQ_INT(twlhd_gx_edge_config_from_view(&view, &en, col), 0);
+    CHECK_EQ_INT(en, 0);
+    CHECK_EQ_INT(col[0], 0);
+    test_report("edges/config-from-view");
+}
+
 int main(void) {
     test_meta_triangle_list();
     test_meta_quad_shares_sequence();
@@ -281,5 +327,6 @@ int main(void) {
     test_skips_and_limits();
     test_w_does_not_break_sharing();
     test_quads();
+    test_config_from_view();
     return test_exit_code();
 }
