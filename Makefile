@@ -1,4 +1,4 @@
-.PHONY: all arm7 arm9 arm9v2 arm11 arm11_ucode rtcom_rom test test-eq2 test-eq3 test-eq-scenes test-arm9v2-static test-arm9v2-blend test-arm9v2-lit test-eq4-hw-compare test-fit-mapping test-cc3dsfs test-ds-scale-test test-ds-vtxcolor-test test-ds-alpha-test test-ds-edge-test test-eq4o-hw-rows host-test clean arm11-diag test-eq4za-clear-hw test-eq4zc-alpha-sweep test-eq4zd-sweep-hw \
+.PHONY: all arm7 arm9 arm9v2 arm11 arm11_ucode rtcom_rom test test-eq2 test-eq3 test-eq-scenes test-arm9v2-static test-arm9v2-blend test-arm9v2-lit test-eq4-hw-compare test-fit-mapping test-cc3dsfs test-screen-channel test-ds-scale-test test-ds-vtxcolor-test test-ds-alpha-test test-ds-edge-test test-eq4o-hw-rows host-test clean arm11-diag test-eq4za-clear-hw test-eq4zc-alpha-sweep test-eq4zd-sweep-hw \
 	emu-expected emu-validate emu-validate-tex azahar-host ntr-capture ntr-input
 
 all: arm7 arm9 arm9v2 arm11 arm11_ucode
@@ -650,6 +650,10 @@ test-eq4-hw-compare:
 test-cc3dsfs:
 	PYTHONDONTWRITEBYTECODE=1 python3 -B -I -m unittest discover -s tools/cc3dsfs_capture -p 'test_xwd2png.py'
 
+# Screen data channel (tools/screen_channel): page codec, payload layout, grab decoder and the v2 converter, with synthetic data.
+test-screen-channel:
+	PYTHONDONTWRITEBYTECODE=1 python3 -B -I -m unittest discover -s tools/screen_channel -p 'test_pages.py'
+
 # DS top-screen scale-test suite (tools/ds_scale_test/). Discovered explicitly:
 # the aggregate pass below does not descend into tools/ds_scale_test (no
 # __init__.py).
@@ -758,7 +762,7 @@ test: host-test tests/host/build/gx_interp_cli tests/host/build/tex_decode_cli \
 	tests/host/build/pica_tex_cli tests/host/build/pica_frame_cli \
 	tests/host/build/tex_capture_cli \
 	test-eq2 test-eq3 test-eq-scenes test-arm9v2-static test-arm9v2-blend test-arm9v2-lit test-eq4-hw-compare \
-	test-fit-mapping test-cc3dsfs test-ds-scale-test test-ds-vtxcolor-test \
+	test-fit-mapping test-cc3dsfs test-screen-channel test-ds-scale-test test-ds-vtxcolor-test \
 	test-ds-alpha-test test-ds-edge-test test-eq4o-hw-rows \
 	test-eq4w-blend-hw test-eq4y-gate-hw test-eq4za-clear-hw \
 	test-eq4zb-blend-model test-eq4zc-alpha-sweep test-eq4zd-sweep-hw test-eq4zg-vp test-eq4zi-lit-hw test-eq4zj-texfmt-hw test-eq4zk-texmod-hw test-eq4zlmn-probes-hw \
