@@ -85,6 +85,7 @@ HOST_TESTS := tests/host/build/test_parser \
 	tests/host/build/test_gx_record_tex \
 	tests/host/build/test_clipfix \
 	tests/host/build/test_opts \
+	tests/host/build/test_gx_order \
 	tests/host/build/test_seq \
 	tests/host/build/test_libnds_shim \
 	tests/host/build/test_demo_frame \
@@ -162,6 +163,10 @@ tests/host/build/test_tex_decode: tests/host/test_tex_decode.c \
 tests/host/build/test_opts: tests/host/test_opts.c common/twlhd_opts.c \
 		$(HOST_HEADERS) | tests/host/build
 	$(HOST_CC) $(HOST_CFLAGS) -o $@ $< common/twlhd_opts.c $(HOST_LDFLAGS)
+
+tests/host/build/test_gx_order: tests/host/test_gx_order.c common/twlhd_gx_order.c \
+		$(HOST_HEADERS) | tests/host/build
+	$(HOST_CC) $(HOST_CFLAGS) -o $@ $< common/twlhd_gx_order.c $(HOST_LDFLAGS)
 
 tests/host/build/test_clipfix: tests/host/test_clipfix.c common/twlhd_clipfix.c \
 		$(HOST_HEADERS) | tests/host/build

@@ -28,6 +28,7 @@
 #include "twlhd_clipfix.h"
 #include "twlhd_diag_config.h"
 #include "twlhd_geometry_slots.h"
+#include <stdint.h>
 #include "twlhd_tex_draw_plan.h"
 
 #include "twlhd_clip_tex_vshader_shbin.h"
@@ -956,6 +957,38 @@ int renderer_use_builtin_triangle(void) {
     return renderer_set_geometry(g_builtin_triangle, 3);
 }
 
+/* First vertex of the translucent group (vertices are ordered opaque first).
+ * UINT32_MAX = no split. Staged like clipfix: pending at load, active at commit. */
+static uint32_t g_translucent_start_pending = UINT32_MAX;
+static uint32_t g_translucent_start_active = UINT32_MAX;
+
+void renderer_set_translucent_start(uint32_t first_translucent_vertex) {
+    g_translucent_start_pending = first_translucent_vertex;
+}
+
+/* Draw [first, first+count): opaque part writes depth, translucent part only colour
+ * (DS: translucent pixels do not write depth unless POLYGON_ATTR bit 11; approximation). */
+static void draw_vertex_range(uint32_t first, uint32_t count) {
+    uint32_t split = g_translucent_start_active;
+    uint32_t end = first + count;
+
+    if (count == 0u) return;
+    if (split <= first) {
+        C3D_DepthTest(true, GPU_GREATER, GPU_WRITE_COLOR);
+        C3D_DrawArrays(GPU_TRIANGLES, (int)first, (int)count);
+    } else if (split >= end) {
+        C3D_DepthTest(true, GPU_GREATER, GPU_WRITE_ALL);
+        C3D_DrawArrays(GPU_TRIANGLES, (int)first, (int)count);
+    } else {
+        C3D_DepthTest(true, GPU_GREATER, GPU_WRITE_ALL);
+        C3D_DrawArrays(GPU_TRIANGLES, (int)first, (int)(split - first));
+        C3D_DepthTest(true, GPU_GREATER, GPU_WRITE_COLOR);
+        C3D_DrawArrays(GPU_TRIANGLES, (int)split, (int)(end - split));
+    }
+    /* Leave the state the clip path set up at frame start (GREATER, write all). */
+    C3D_DepthTest(true, GPU_GREATER, GPU_WRITE_ALL);
+}
+
 int renderer_set_clip_scene(const TwlhdGxVertex *vertices,
                             uint32_t vertex_count,
                             const TwlhdGxViewport *viewport) {
@@ -982,6 +1015,7 @@ int renderer_set_clip_scene(const TwlhdGxVertex *vertices,
 
     g_renderer.vertex_count = vertex_count;
     g_renderer.pending_mode = RENDER_MODE_CLIP;
+    g_translucent_start_pending = UINT32_MAX;
     twlhd_clipfix_matrix(viewport, g_renderer.clipfix_pending);
     return TWLHD_RENDER_OK;
 }
@@ -1092,6 +1126,7 @@ int renderer_set_clip_scene_textured(
 
     g_renderer.vertex_count = vertex_count;
     g_renderer.pending_mode = RENDER_MODE_CLIP_TEXTURED;
+    g_translucent_start_pending = UINT32_MAX;
     twlhd_clipfix_matrix(viewport, g_renderer.clipfix_pending);
     return TWLHD_RENDER_OK;
 
@@ -1477,8 +1512,7 @@ static void draw_clip_textured_entries(void) {
 
 draw_arrays:
         renderer_trace("clip tex DrawArrays");
-        C3D_DrawArrays(GPU_TRIANGLES, (int)e->first_vertex,
-                       (int)e->vertex_count);
+        draw_vertex_range(e->first_vertex, e->vertex_count);
     }
 
     /* Leave unit 0 unbound so a later untextured frame never samples a
@@ -1508,6 +1542,7 @@ static void draw_clip_internal(int committed) {
     if (committed) {
         GSPGPU_FlushDataCache(g_renderer.slots.active,
                               (u32)g_renderer.slots.active_size);
+        g_translucent_start_active = g_translucent_start_pending;
         memcpy(g_renderer.clipfix_active, g_renderer.clipfix_pending,
                sizeof g_renderer.clipfix_active);
     }
@@ -1615,7 +1650,7 @@ static void draw_clip_internal(int committed) {
     if (g_tex_lifecycle.textured_mode && g_tex_active.ready) {
         draw_clip_textured_entries();
     } else if (g_renderer.slots.active && g_renderer.vertex_count) {
-        C3D_DrawArrays(GPU_TRIANGLES, 0, (int)g_renderer.vertex_count);
+        draw_vertex_range(0u, g_renderer.vertex_count);
     }
 
     /* This path clobbered the DEBUG AttrInfo/BufInfo; force the next DEBUG

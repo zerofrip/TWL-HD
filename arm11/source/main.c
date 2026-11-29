@@ -21,6 +21,7 @@
 #include "twlhd_frame_parse.h"
 #include "twlhd_v2_parse.h"
 #include "twlhd_gx_interp.h"
+#include "twlhd_gx_order.h"
 #include "twlhd_opts.h"
 #include "twlhd_pica_frame.h"
 #include "twlhd_pica_tex.h"
@@ -69,6 +70,7 @@ static TwlhdV2View g_v2view;
 static TwlhdGxVertex g_clip_vertices[CLIP_VERTEX_CAPACITY];
 static TwlhdGxTexVertex g_tex_vertices[CLIP_VERTEX_CAPACITY];
 static TwlhdPicaBindPlan g_plan[CLIP_PLAN_CAPACITY];
+static uint32_t g_opaque_vertex_count;
 static TwlhdPicaFrameTexture g_textures[TWLHD_PICA_FRAME_MAX_TEXTURES];
 static int32_t g_entry_texture[CLIP_PLAN_CAPACITY];
 static TwlhdPicaFrameEntryStatus g_entry_status[CLIP_PLAN_CAPACITY];
@@ -373,6 +375,14 @@ static int load_sd_frame(const char *path,
                      (unsigned long)clamp_4digit(out_gx_stats->capacity_dropped),
                      (unsigned long)clamp_4digit(out_gx_stats->dropped_incomplete));
             return -1;
+        }
+
+        {
+            /* one entry per triangle: CLIP_PLAN_CAPACITY == CLIP_VERTEX_CAPACITY / 3 */
+            static uint16_t order_scratch[CLIP_VERTEX_CAPACITY / 3u];
+            g_opaque_vertex_count = twlhd_gx_order_translucent(
+                g_clip_vertices, g_tex_vertices, vertex_count,
+                order_scratch, CLIP_VERTEX_CAPACITY / 3u);
         }
 
         *out_vertex_count = vertex_count;
@@ -714,6 +724,9 @@ int main(void) {
             } else {
                 g_tex_path_attempted = 0;
                 result = renderer_set_geometry(g_vertices, pending_vertex_count);
+            }
+            if (result == TWLHD_RENDER_OK && pending_is_v2) {
+                renderer_set_translucent_start(g_opaque_vertex_count);
             }
 
             if (result == TWLHD_RENDER_OK) {

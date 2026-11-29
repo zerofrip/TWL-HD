@@ -57,6 +57,10 @@ int renderer_set_clip_scene(const TwlhdGxVertex *vertices,
                             uint32_t vertex_count,
                             const TwlhdGxViewport *viewport);
 
+/* Mark the first vertex of the translucent group (vertices ordered opaque first by
+ * twlhd_gx_order_translucent). Call after renderer_set_clip_scene*(). */
+void renderer_set_translucent_start(uint32_t first_translucent_vertex);
+
 /* Stage a textured clip scene produced by twlhd_pica_frame_prepare(). On any
  * failure the renderer falls back to the untextured clip path (the caller may
  * also fall back by using renderer_set_clip_scene() instead). */
