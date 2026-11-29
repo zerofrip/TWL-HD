@@ -19,6 +19,7 @@ nothing here is a hardware-equality claim.
 | sceneA (field) | 0.926 | 0.954 | EQ-5u, EQ-5x |
 | battle, message window shown | 0.665 | 0.700 | EQ-5w, EQ-5y (FAIL) |
 | battle, no message window | 0.914 (0.940 with the info box masked) | not run | EQ-5z, EQ-6c |
+| Pokemon Center (interior) | 0.911 | not run | EQ-6e |
 
 ## Open
 - 2D layers (message window, information boxes) are outside the GX stream: INFERENCE, not verified with a 3D-only render.
